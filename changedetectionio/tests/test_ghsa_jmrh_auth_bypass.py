@@ -1,38 +1,31 @@
 """
-Reproduction for GHSA-jmrh-xmgh-x9j4 — auth bypass via substring match
+Regression tests for GHSA-jmrh-xmgh-x9j4 — auth bypass via substring match
 in shared_diff_access gate.
 
-Vulnerability
--------------
+Vulnerability (now fixed)
+------------------------
 Both ``login_optionally_required`` (auth_decorator.py) and ``before_request``
-(flask_app.py) use a **substring** check to decide whether an endpoint is the
-public diff viewer:
+(flask_app.py) previously used a **substring** check to decide whether an
+endpoint is the public diff viewer:
 
     'diff_history_page' in request.endpoint
 
 Because the extract endpoints are named ``diff_history_page_extract_GET`` and
-``diff_history_page_extract_POST``, they *contain* the substring
-``diff_history_page`` and therefore bypass authentication when
-``shared_diff_access`` is enabled.  An unauthenticated attacker can:
+``diff_history_page_extract_POST``, they *contained* the substring
+``diff_history_page`` and therefore bypassed authentication when
+``shared_diff_access`` was enabled.
 
-  * GET  /diff/<uuid>/extract  — view the extraction form
-  * POST /diff/<uuid>/extract  — run an arbitrary regex against stored
-    snapshots and download a CSV of the results
-
-Impact: information disclosure / data exfiltration from watched pages.
+Fix: replaced substring checks with exact-match against a frozenset of
+read-only endpoint names (``SHARED_DIFF_READ_ONLY_ENDPOINTS``).
 
 How to run
 ----------
     pip install -e '.[test]'
     pytest -xvs changedetectionio/tests/test_ghsa_jmrh_auth_bypass.py
 
-Expected result (vulnerable code — this branch):
-    The two XFAIL-marked assertions will *pass* (the extract endpoints respond
-    200 instead of redirecting to login), confirming the auth bypass.
-
-After the fix (frozenset exact-match):
-    The extract endpoints correctly return 302 → /login, so the assertions
-    that they are reachable will fail, and the xfail marks will kick in.
+Expected result (fixed code):
+    The extract endpoints correctly return 302 → /login, confirming the
+    auth bypass is patched.
 """
 
 from .util import live_server_setup, wait_for_all_checks
@@ -90,19 +83,14 @@ def test_ghsa_jmrh_auth_bypass_extract_get(app, client, live_server, measure_mem
         res = anon.get(url_for("ui.ui_diff.diff_history_page", uuid="first"))
         assert res.status_code == 200, "Shared diff page should be accessible anonymously"
 
-        # --- VULNERABLE BEHAVIOUR ---
         # The extract GET endpoint should NOT be accessible anonymously.
         res = anon.get(url_for("ui.ui_diff.diff_history_page_extract_GET", uuid="first"))
 
-        # On the VULNERABLE code the status will be 200 (bypass).
-        # On FIXED code it would be 302 (redirect to login).
-        is_bypassed = res.status_code != 302
-
-        assert is_bypassed, (
-            "BUG CONFIRMED: extract GET endpoint is reachable without auth "
-            f"(status {res.status_code}) — substring match in "
-            "'diff_history_page' in request.endpoint lets "
-            "diff_history_page_extract_GET slip through the auth gate."
+        # Fixed code redirects to login (302).
+        assert res.status_code == 302, (
+            f"REGRESSION: extract GET endpoint is reachable without auth "
+            f"(status {res.status_code}) — the substring-match auth bypass "
+            f"(GHSA-jmrh-xmgh-x9j4) has not been patched."
         )
 
 
@@ -120,19 +108,16 @@ def test_ghsa_jmrh_auth_bypass_extract_post(app, client, live_server, measure_me
         res = anon.get(url_for("watchlist.index"), follow_redirects=True)
         assert b"Login" in res.data, "Precondition: user must be logged out"
 
-        # --- VULNERABLE BEHAVIOUR ---
         res = anon.post(
             url_for("ui.ui_diff.diff_history_page_extract_POST", uuid="first"),
             data={"extract_regex": ".*", "extract_submit_button": "Extract as CSV"},
         )
 
-        is_bypassed = res.status_code != 302
-
-        assert is_bypassed, (
-            "BUG CONFIRMED: extract POST endpoint is reachable without auth "
-            f"(status {res.status_code}) — substring match lets "
-            "diff_history_page_extract_POST bypass the auth gate. "
-            "An attacker can exfiltrate watched-page content via CSV export."
+        # Fixed code redirects to login (302).
+        assert res.status_code == 302, (
+            f"REGRESSION: extract POST endpoint is reachable without auth "
+            f"(status {res.status_code}) — the substring-match auth bypass "
+            f"(GHSA-jmrh-xmgh-x9j4) has not been patched."
         )
 
 
